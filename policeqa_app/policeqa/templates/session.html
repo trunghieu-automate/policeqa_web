@@ -1,0 +1,546 @@
+{% extends "base.html" %}
+
+{% block title %}Session - PoliceQA{% endblock %}
+
+{% block content %}
+<h1 class="mb-4">Session: {{ session.session_id }}</h1>
+
+<div class="row mb-4">
+    <div class="col-md-6">
+        <p><strong>Created:</strong> {{ session.created_at }}</p>
+        <p><strong>Model:</strong> {{ session.model_used }}</p>
+    </div>
+    <div class="col-md-6">
+        <p><strong>Initial Prompts:</strong> {{ session.initial_prompts|length }}</p>
+        <p><strong>Refinements:</strong> {{ session.refinements|length }}</p>
+    </div>
+</div>
+
+<div class="card mb-4">
+    <div class="card-header">
+        <h5>Current Prompt</h5>
+    </div>
+    <div class="card-body">
+        {% if session.current_prompt_index < session.initial_prompts|length %}
+            <p>{{ session.initial_prompts[session.current_prompt_index] }}</p>
+            <p><strong>Round:</strong> <span id="current-round">{{ session.current_round + 1 }}</span> / {{ max_rounds }}</p>
+        {% else %}
+            <p>All prompts processed</p>
+        {% endif %}
+    </div>
+</div>
+
+<div class="card mb-4">
+    <div class="card-header">
+        <h5>Clarification History</h5>
+    </div>
+    <div class="card-body">
+        <div id="qa-history">
+            {% if session.refinements %}
+                {% for refinement in session.refinements %}
+                    {% for qa in refinement.qa_pairs %}
+                        <div class="mb-3 p-3 bg-light rounded">
+                            <p><strong>Q:</strong> {{ qa.question }}</p>
+                            <p><strong>A:</strong> {{ qa.answer }}</p>
+                        </div>
+                    {% endfor %}
+                {% endfor %}
+            {% endif %}
+        </div>
+    </div>
+</div>
+
+<div class="card mb-4">
+    <div class="card-header">
+        <h5>Clarification</h5>
+    </div>
+    <div class="card-body">
+        <div id="question-container" style="min-height: 50px;">
+            <p>Loading question...</p>
+        </div>
+        
+        <div id="waiting-container" style="display: none;">
+            <div class="d-flex justify-content-center">
+                <div class="spinner-border text-primary" role="status">
+                    <span class="visually-hidden">Loading...</span>
+                </div>
+            </div>
+            <p class="text-center mt-2">Processing your request...</p>
+        </div>
+        
+        <div id="answer-container" style="display: none;">
+            <div class="mb-3">
+                <label for="answer" class="form-label">Your Answer</label>
+                <textarea class="form-control" id="answer" rows="3"></textarea>
+            </div>
+            <div class="d-flex gap-2">
+                <button id="submit-answer" class="btn btn-primary">Submit Answer</button>
+                <button id="skip-question" class="btn btn-outline-secondary">Skip Question</button>
+            </div>
+        </div>
+        
+        <button id="next-question" class="btn btn-primary" style="display: none;">Next Question</button>
+    </div>
+</div>
+
+<div class="card mb-4">
+    <div class="card-header d-flex justify-content-between align-items-center">
+        <h5 class="mb-0">Refined Prompts</h5>
+        <span id="refined-count" class="badge bg-primary">{{ session.refinements|length }}</span>
+    </div>
+    <div class="card-body">
+        <div id="refined-prompts">
+            {% if session.refinements %}
+                {% for refinement in session.refinements %}
+                    <div class="mb-3 p-3 border rounded">
+                        <h6>Prompt {{ loop.index }}</h6>
+                        <p><strong>System:</strong> {{ refinement.refined_system[:100] }}...</p>
+                        <p><strong>User:</strong> {{ refinement.refined_user[:100] }}...</p>
+                        <button class="btn btn-sm btn-success get-response" data-index="{{ loop.index0 }}">Get Response</button>
+                        <div class="response-container mt-2" id="response-{{ loop.index0 }}"></div>
+                    </div>
+                {% endfor %}
+            {% else %}
+                <p id="no-refined-message">No refined prompts yet</p>
+            {% endif %}
+        </div>
+    </div>
+</div>
+
+<div id="completion-actions" class="card mb-4" style="display: none;">
+    <div class="card-body text-center">
+        <h5>Prompt Refinement Complete!</h5>
+        <p>You have successfully refined your prompt.</p>
+        <div class="d-flex justify-content-center gap-2">
+            <a href="{{ url_for('index') }}" class="btn btn-primary">Return to Home</a>
+            <button id="continue-refinement" class="btn btn-outline-primary">Continue with Next Prompt</button>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+    const sessionId = "{{ session.session_id }}";
+    let isProcessing = false; // Flag to prevent multiple API calls
+    let currentRound = {{ session.current_round }};
+    let maxRounds = {{ max_rounds }};
+    
+    // Debug function
+    function debugLog(message) {
+        console.log(`[DEBUG] ${message}`);
+    }
+    
+    // Function to disable all action buttons
+    function disableButtons() {
+        debugLog("Disabling buttons");
+        document.getElementById('next-question').disabled = true;
+        document.getElementById('submit-answer').disabled = true;
+        document.getElementById('skip-question').disabled = true;
+        document.getElementById('continue-refinement').disabled = true;
+        
+        // Disable all get-response buttons
+        document.querySelectorAll('.get-response').forEach(btn => {
+            btn.disabled = true;
+        });
+    }
+    
+    // Function to enable all action buttons
+    function enableButtons() {
+        debugLog("Enabling buttons");
+        document.getElementById('next-question').disabled = false;
+        document.getElementById('submit-answer').disabled = false;
+        document.getElementById('skip-question').disabled = false;
+        document.getElementById('continue-refinement').disabled = false;
+        
+        // Enable all get-response buttons
+        document.querySelectorAll('.get-response').forEach(btn => {
+            btn.disabled = false;
+        });
+    }
+    
+    // Function to load a question
+    async function loadQuestion() {
+        if (isProcessing) {
+            debugLog("Already processing, skipping loadQuestion");
+            return;
+        }
+        
+        debugLog("Loading question");
+        try {
+            isProcessing = true;
+            disableButtons();
+            
+            // Show waiting state
+            document.getElementById('question-container').style.display = 'none';
+            document.getElementById('answer-container').style.display = 'none';
+            document.getElementById('next-question').style.display = 'none';
+            document.getElementById('waiting-container').style.display = 'block';
+            
+            debugLog("Fetching question from API");
+            const response = await fetch(`/api/session/${sessionId}/next_question`);
+            const data = await response.json();
+            debugLog(`API response: ${JSON.stringify(data)}`);
+            
+            // Hide waiting state
+            document.getElementById('waiting-container').style.display = 'none';
+            
+            // Always show the question container
+            document.getElementById('question-container').style.display = 'block';
+            
+            if (data.status === 'complete') {
+                debugLog("Session is complete");
+                document.getElementById('question-container').innerHTML = '<p>All prompts processed</p>';
+                document.getElementById('answer-container').style.display = 'none';
+                document.getElementById('completion-actions').style.display = 'block';
+            } else if (data.error) {
+                debugLog(`Error from API: ${data.error}`);
+                document.getElementById('question-container').innerHTML = `<p class="text-danger">Error: ${data.error}</p>`;
+                document.getElementById('next-question').style.display = 'block';
+            } else {
+                debugLog(`Question received: ${data.question}`);
+                // Display the question
+                const questionHtml = `<p><strong>Question:</strong> ${data.question}</p>`;
+                document.getElementById('question-container').innerHTML = questionHtml;
+                document.getElementById('answer-container').style.display = 'block';
+                document.getElementById('answer').value = '';
+                document.getElementById('answer').focus();
+            }
+        } catch (error) {
+            debugLog(`Error in loadQuestion: ${error}`);
+            // Hide waiting state on error
+            document.getElementById('waiting-container').style.display = 'none';
+            document.getElementById('question-container').style.display = 'block';
+            document.getElementById('question-container').innerHTML = '<p class="text-danger">Error loading question. Please try again.</p>';
+            document.getElementById('next-question').style.display = 'block';
+        } finally {
+            isProcessing = false;
+            enableButtons();
+        }
+    }
+    
+    document.getElementById('next-question').addEventListener('click', async function() {
+        debugLog("Next question button clicked");
+        loadQuestion();
+    });
+    
+    document.getElementById('submit-answer').addEventListener('click', async function() {
+        if (isProcessing) {
+            debugLog("Already processing, skipping submit answer");
+            return;
+        }
+        
+        const answer = document.getElementById('answer').value;
+        debugLog(`Submitting answer: ${answer}`);
+        
+        if (!answer.trim()) {
+            alert('Please enter an answer or skip the question.');
+            return;
+        }
+        
+        try {
+            isProcessing = true;
+            disableButtons();
+            
+            // Show waiting state
+            document.getElementById('answer-container').style.display = 'none';
+            document.getElementById('waiting-container').style.display = 'block';
+            
+            const response = await fetch(`/api/session/${sessionId}/submit_answer`, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({ answer: answer }),
+            });
+            
+            const data = await response.json();
+            debugLog(`Submit answer response: ${JSON.stringify(data)}`);
+            
+            // Hide waiting state
+            document.getElementById('waiting-container').style.display = 'none';
+            
+            // Always show the question container
+            document.getElementById('question-container').style.display = 'block';
+            
+            if (data.status === 'refined') {
+                debugLog("Refined prompts generated");
+                // Add Q&A to history
+                const questionText = document.querySelector('#question-container p').textContent.replace('Question: ', '');
+                const qaHtml = `
+                    <div class="mb-3 p-3 bg-light rounded">
+                        <p><strong>Q:</strong> ${questionText}</p>
+                        <p><strong>A:</strong> ${answer}</p>
+                    </div>
+                `;
+                document.getElementById('qa-history').insertAdjacentHTML('beforeend', qaHtml);
+                
+                // Show refined prompts
+                const refinedHtml = `
+                    <div class="mb-3 p-3 border rounded">
+                        <h6>New Refined Prompt</h6>
+                        <p><strong>System:</strong> ${data.system_prompt}</p>
+                        <p><strong>User:</strong> ${data.user_prompt}</p>
+                        <button class="btn btn-sm btn-success get-response" data-index="-1">Get Response</button>
+                        <div class="response-container mt-2" id="response-new"></div>
+                    </div>
+                `;
+                
+                // Add to refined prompts section
+                const refinedPromptsContainer = document.getElementById('refined-prompts');
+                refinedPromptsContainer.insertAdjacentHTML('afterbegin', refinedHtml);
+                
+                // Update refined count
+                const refinedCount = document.getElementById('refined-count');
+                refinedCount.textContent = parseInt(refinedCount.textContent) + 1;
+                
+                // Hide "No refined prompts yet" message if it exists
+                const noRefinedMessage = document.getElementById('no-refined-message');
+                if (noRefinedMessage) {
+                    noRefinedMessage.style.display = 'none';
+                }
+                
+                // Show completion actions
+                document.getElementById('completion-actions').style.display = 'block';
+                
+                // Reset for next prompt
+                document.getElementById('question-container').innerHTML = '<p>Click "Next Question" to continue with the next prompt</p>';
+                document.getElementById('next-question').style.display = 'block';
+            } else if (data.error) {
+                debugLog(`Error from API: ${data.error}`);
+                // Show error
+                document.getElementById('question-container').innerHTML = `<p class="text-danger">Error: ${data.error}</p>`;
+                document.getElementById('answer-container').style.display = 'block';
+            } else {
+                debugLog("Continue to next round");
+                // Add Q&A to history
+                const questionText = document.querySelector('#question-container p').textContent.replace('Question: ', '');
+                const qaHtml = `
+                    <div class="mb-3 p-3 bg-light rounded">
+                        <p><strong>Q:</strong> ${questionText}</p>
+                        <p><strong>A:</strong> ${answer}</p>
+                    </div>
+                `;
+                document.getElementById('qa-history').insertAdjacentHTML('afterend', qaHtml);
+                
+                // Update round counter
+                currentRound += 1;
+                document.getElementById('current-round').textContent = currentRound;
+                
+                // Check if we've reached the max rounds
+                if (currentRound >= maxRounds) {
+                    debugLog("Last round completed");
+                    // This was the last round, hide the next question button
+                    document.getElementById('next-question').style.display = 'none';
+                    document.getElementById('question-container').innerHTML = '<p>All clarification rounds completed. Please submit your answer to generate refined prompts.</p>';
+                    document.getElementById('answer-container').style.display = 'block';
+                } else {
+                    debugLog("Loading next question automatically");
+                    // Automatically load the next question
+                    setTimeout(() => {
+                        loadQuestion();
+                    }, 500); // Small delay to ensure UI updates
+                }
+            }
+            
+        } catch (error) {
+            debugLog(`Error in submit answer: ${error}`);
+            // Hide waiting state on error
+            document.getElementById('waiting-container').style.display = 'none';
+            document.getElementById('question-container').style.display = 'block';
+            document.getElementById('question-container').innerHTML = '<p class="text-danger">Error submitting answer. Please try again.</p>';
+            document.getElementById('answer-container').style.display = 'block';
+            alert('Error submitting answer. Please try again.');
+        } finally {
+            isProcessing = false;
+            enableButtons();
+        }
+    });
+    
+    document.getElementById('skip-question').addEventListener('click', async function() {
+        if (isProcessing) {
+            debugLog("Already processing, skipping skip question");
+            return;
+        }
+        
+        debugLog("Skipping question");
+        try {
+            isProcessing = true;
+            disableButtons();
+            
+            // Show waiting state
+            document.getElementById('answer-container').style.display = 'none';
+            document.getElementById('waiting-container').style.display = 'block';
+            
+            const response = await fetch(`/api/session/${sessionId}/submit_answer`, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({ answer: "[SKIPPED]" }),
+            });
+            
+            const data = await response.json();
+            debugLog(`Skip question response: ${JSON.stringify(data)}`);
+            
+            // Hide waiting state
+            document.getElementById('waiting-container').style.display = 'none';
+            
+            // Always show the question container
+            document.getElementById('question-container').style.display = 'block';
+            
+            if (data.status === 'refined') {
+                debugLog("Refined prompts generated after skip");
+                // Add Q&A to history
+                const questionText = document.querySelector('#question-container p').textContent.replace('Question: ', '');
+                const qaHtml = `
+                    <div class="mb-3 p-3 bg-light rounded">
+                        <p><strong>Q:</strong> ${questionText}</p>
+                        <p><strong>A:</strong> <em>Question skipped</em></p>
+                    </div>
+                `;
+                document.getElementById('qa-history').insertAdjacentHTML('beforeend', qaHtml);
+                
+                // Show refined prompts
+                const refinedHtml = `
+                    <div class="mb-3 p-3 border rounded">
+                        <h6>New Refined Prompt</h6>
+                        <p><strong>System:</strong> ${data.system_prompt}</p>
+                        <p><strong>User:</strong> ${data.user_prompt}</p>
+                        <button class="btn btn-sm btn-success get-response" data-index="-1">Get Response</button>
+                        <div class="response-container mt-2" id="response-new"></div>
+                    </div>
+                `;
+                
+                // Add to refined prompts section
+                const refinedPromptsContainer = document.getElementById('refined-prompts');
+                refinedPromptsContainer.insertAdjacentHTML('afterbegin', refinedHtml);
+                
+                // Update refined count
+                const refinedCount = document.getElementById('refined-count');
+                refinedCount.textContent = parseInt(refinedCount.textContent) + 1;
+                
+                // Hide "No refined prompts yet" message if it exists
+                const noRefinedMessage = document.getElementById('no-refined-message');
+                if (noRefinedMessage) {
+                    noRefinedMessage.style.display = 'none';
+                }
+                
+                // Show completion actions
+                document.getElementById('completion-actions').style.display = 'block';
+                
+                // Reset for next prompt
+                document.getElementById('question-container').innerHTML = '<p>Click "Next Question" to continue with the next prompt</p>';
+                document.getElementById('next-question').style.display = 'block';
+            } else if (data.error) {
+                debugLog(`Error from API: ${data.error}`);
+                // Show error
+                document.getElementById('question-container').innerHTML = `<p class="text-danger">Error: ${data.error}</p>`;
+                document.getElementById('answer-container').style.display = 'block';
+            } else {
+                debugLog("Continue to next round after skip");
+                // Add Q&A to history
+                const questionText = document.querySelector('#question-container p').textContent.replace('Question: ', '');
+                const qaHtml = `
+                    <div class="mb-3 p-3 bg-light rounded">
+                        <p><strong>Q:</strong> ${questionText}</p>
+                        <p><strong>A:</strong> <em>Question skipped</em></p>
+                    </div>
+                `;
+                document.getElementById('qa-history').insertAdjacentHTML('beforeend', qaHtml);
+                
+                // Update round counter
+                currentRound += 1;
+                document.getElementById('current-round').textContent = currentRound;
+                
+                // Check if we've reached the max rounds
+                if (currentRound >= maxRounds) {
+                    debugLog("Last round completed after skip");
+                    // This was the last round, hide the next question button
+                    document.getElementById('next-question').style.display = 'none';
+                    document.getElementById('question-container').innerHTML = '<p>All clarification rounds completed. Please submit your answer to generate refined prompts.</p>';
+                    document.getElementById('answer-container').style.display = 'block';
+                } else {
+                    debugLog("Loading next question automatically after skip");
+                    // Automatically load the next question
+                    setTimeout(() => {
+                        loadQuestion();
+                    }, 500); // Small delay to ensure UI updates
+                }
+            }
+            
+        } catch (error) {
+            debugLog(`Error in skip question: ${error}`);
+            // Hide waiting state on error
+            document.getElementById('waiting-container').style.display = 'none';
+            document.getElementById('question-container').style.display = 'block';
+            document.getElementById('question-container').innerHTML = '<p class="text-danger">Error skipping question. Please try again.</p>';
+            document.getElementById('answer-container').style.display = 'block';
+            alert('Error skipping question. Please try again.');
+        } finally {
+            isProcessing = false;
+            enableButtons();
+        }
+    });
+    
+    document.getElementById('continue-refinement').addEventListener('click', function() {
+        if (isProcessing) {
+            debugLog("Already processing, skipping continue refinement");
+            return;
+        }
+        
+        debugLog("Continuing refinement");
+        document.getElementById('completion-actions').style.display = 'none';
+        loadQuestion();
+    });
+    
+    // Handle get response buttons
+    document.addEventListener('click', async function(e) {
+        if (e.target.classList.contains('get-response')) {
+            if (isProcessing) {
+                debugLog("Already processing, skipping get response");
+                return;
+            }
+            
+            const index = e.target.getAttribute('data-index');
+            const containerId = index === '-1' ? 'response-new' : `response-${index}`;
+            const container = document.getElementById(containerId);
+            
+            container.innerHTML = '<div class="spinner-border" role="status"><span class="visually-hidden">Loading...</span></div>';
+            
+            try {
+                isProcessing = true;
+                disableButtons();
+                
+                const response = await fetch(`/api/session/${sessionId}/get_response`);
+                const data = await response.json();
+                debugLog(`Get response response: ${JSON.stringify(data)}`);
+                
+                if (data.response) {
+                    container.innerHTML = `<div class="alert alert-info">${data.response.replace(/\\n/g, '<br>')}</div>`;
+                } else {
+                    container.innerHTML = `<div class="alert alert-danger">Error: ${data.error}</div>`;
+                }
+            } catch (error) {
+                debugLog(`Error in get response: ${error}`);
+                container.innerHTML = `<div class="alert alert-danger">Error: ${error.message}</div>`;
+            } finally {
+                isProcessing = false;
+                enableButtons();
+            }
+        }
+    });
+    
+    // Initialize the page
+    document.addEventListener('DOMContentLoaded', function() {
+        debugLog("DOM loaded, initializing page");
+        debugLog(`Current round: ${currentRound}, Max rounds: ${maxRounds}`);
+        
+        // Automatically load the first question after a short delay
+        setTimeout(() => {
+            debugLog("Loading first question");
+            loadQuestion();
+        }, 500);
+    });
+</script>
+{% endblock %}

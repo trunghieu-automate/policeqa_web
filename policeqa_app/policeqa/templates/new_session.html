@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+
+{% block title %}New Session - PoliceQA{% endblock %}
+
+{% block content %}
+<h1 class="mb-4">Start New Session</h1>
+
+<form method="POST" enctype="multipart/form-data">
+    <div class="mb-3">
+        <label for="model" class="form-label">Model</label>
+        <select class="form-select" id="model" name="model">
+            <option value="gemma3:4b">gemma3:4b</option>
+            <option value="qwen3:4b">qwen3:4b</option>
+            <option value="phi4-mini:3.8b">phi4-mini:3.8b</option>
+        </select>
+    </div>
+    
+    <div class="mb-3">
+        <label for="prompt" class="form-label">Enter Prompt</label>
+        <textarea class="form-control" id="prompt" name="prompt" rows="3"></textarea>
+    </div>
+    
+    <div class="mb-3">
+        <label for="file" class="form-label">Or Upload File (one prompt per line)</label>
+        <input class="form-control" type="file" id="file" name="file">
+    </div>
+    
+    <button type="submit" class="btn btn-primary">Start Session</button>
+    <a href="{{ url_for('index') }}" class="btn btn-secondary">Cancel</a>
+</form>
+{% endblock %}

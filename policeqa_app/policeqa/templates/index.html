@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+
+{% block title %}Home - PoliceQA{% endblock %}
+
+{% block content %}
+<div class="jumbotron bg-light p-5 rounded-3 mb-4">
+    <h1 class="display-4">PoliceQA Web UI</h1>
+    <p class="lead">Refine prompts and get answers from local LLMs</p>
+</div>
+
+<div class="row">
+    <div class="col-md-6 mb-4">
+        <div class="card h-100">
+            <div class="card-body">
+                <h5 class="card-title">New Session</h5>
+                <p class="card-text">Start a new prompt refinement session</p>
+                <a href="{{ url_for('new_session') }}" class="btn btn-primary">Start New Session</a>
+            </div>
+        </div>
+    </div>
+    <div class="col-md-6 mb-4">
+        <div class="card h-100">
+            <div class="card-body">
+                <h5 class="card-title">Existing Sessions</h5>
+                <p class="card-text">View and continue previous sessions</p>
+                <a href="{{ url_for('list_sessions') }}" class="btn btn-secondary">View Sessions</a>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
